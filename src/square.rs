@@ -163,6 +163,7 @@ impl Square {
         }
     }
 
+    #[must_use]
     pub const fn mirror(self) -> Self {
         Square::new(self.0 ^ 56)
     }

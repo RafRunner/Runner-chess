@@ -152,6 +152,7 @@ impl Budget {
         }
     }
 
+    #[must_use]
     pub fn with_nodes(self, nodes: u64) -> Self {
         Self {
             nodes: Some(nodes),
@@ -159,6 +160,7 @@ impl Budget {
         }
     }
 
+    #[must_use]
     pub fn with_soft_nodes(self, nodes: u64) -> Self {
         Self {
             soft_nodes: Some(nodes),

@@ -83,9 +83,9 @@ pub struct Searcher<'search> {
 /// The `Variety` option: instead of the best move, one of those within `margin`
 /// centipawns of it, drawn with `rng`
 #[derive(Debug, Clone)]
-pub(crate) struct Variety {
-    pub(crate) margin: i16,
-    pub(crate) rng: Rng,
+pub struct Variety {
+    pub margin: i16,
+    pub rng: Rng,
 }
 
 /// Singular extensions only at this depth or more, with an entry at most
@@ -145,6 +145,7 @@ impl<'search> Searcher<'search> {
     }
 
     /// The search also ends, as soon as it can, once `stop` gets set
+    #[must_use]
     pub fn stopped_by(self, stop: &'search AtomicBool) -> Self {
         Self {
             stop: Some(stop),
@@ -153,6 +154,7 @@ impl<'search> Searcher<'search> {
     }
 
     /// A search on the opponent's time, whose clock `ponder` holds until `ponderhit`
+    #[must_use]
     pub fn pondering(self, ponder: &'search Ponder) -> Self {
         Self {
             ponder: Some(ponder),
@@ -160,13 +162,15 @@ impl<'search> Searcher<'search> {
         }
     }
 
-    pub(crate) fn with_variety(self, variety: Variety) -> Self {
+    #[must_use]
+    pub fn with_variety(self, variety: Variety) -> Self {
         Self {
             variety: Some(variety),
             ..self
         }
     }
 
+    #[must_use]
     pub fn with_eval_noise(self, noise: EvalNoise) -> Self {
         Self {
             noise: Some(noise),

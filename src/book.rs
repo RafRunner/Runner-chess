@@ -7,7 +7,7 @@
 //! ```
 //!
 //! The engine's own book is built from the lines of `books/aggressive.txt`, see
-//! [`Book::build`].
+//! `Book::build`.
 
 use std::{collections::HashMap, fmt, fs, io, path::Path};
 
@@ -22,13 +22,13 @@ use crate::{
 const ENTRY_SIZE: usize = 16;
 
 /// The lines of the engine's own book
-pub const BUILTIN_LINES: &str = include_str!("../books/aggressive.txt");
+pub(crate) const BUILTIN_LINES: &str = include_str!("../books/aggressive.txt");
 
 const USAGE: &str = "usage: runner-chess book <lines> <out.bin>";
 
 /// A line of a book's source that can't be read, from 1
 #[derive(Debug, PartialEq, Eq)]
-pub struct BuildError {
+pub(crate) struct BuildError {
     pub line: usize,
     pub message: String,
 }
@@ -77,7 +77,7 @@ struct Entry {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct Book {
+pub(crate) struct Book {
     /// Sorted by key, as in the file
     entries: Vec<Entry>,
 }
@@ -183,6 +183,7 @@ impl Book {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -206,7 +207,7 @@ impl Book {
     }
 
     /// One of the moves for `board`, each as likely as its weight
-    pub(crate) fn pick(&self, board: &Board, rng: &mut Rng) -> Option<Move> {
+    pub fn pick(&self, board: &Board, rng: &mut Rng) -> Option<Move> {
         let moves = self.moves(board);
         let total: u64 = moves.iter().map(|&(_, weight)| u64::from(weight)).sum();
         if total == 0 {
@@ -264,7 +265,7 @@ fn encode(mv: Move) -> u16 {
 }
 
 /// `runner-chess book <lines> <out.bin>`: writes the book of the lines, as
-/// [`Book::build`] reads them, as a Polyglot file for other programs
+/// `Book::build` reads them, as a Polyglot file for other programs
 pub fn run(args: &[String]) -> Result<(), String> {
     let [lines, out] = args else {
         return Err(USAGE.to_string());

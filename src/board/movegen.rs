@@ -39,13 +39,8 @@ enum Pushes {
 }
 
 impl Board {
-    pub fn generate_captures(&self) -> Vec<Move> {
-        let mut moves = Vec::with_capacity(16);
-        self.generate_captures_into(&mut moves);
-        moves
-    }
-
     /// The captures, then the promotions that don't capture
+    #[cfg(test)]
     pub fn generate_noisy(&self) -> Vec<Move> {
         let mut moves = Vec::with_capacity(16);
         self.generate_noisy_into(&mut moves);
@@ -53,6 +48,7 @@ impl Board {
     }
 
     /// The moves that neither capture nor promote, in the order `generate_moves` has them
+    #[cfg(test)]
     pub fn generate_quiets(&self) -> Vec<Move> {
         let mut moves = Vec::with_capacity(48);
         self.generate_quiets_into(&mut moves);
@@ -284,6 +280,7 @@ impl Board {
     /// making it. Out of check, a move can only open a line to the king, or take the king
     /// where it's attacked. In check, and for en passant, which takes a pawn off another
     /// square, the move still gets made
+    #[cfg(test)]
     pub fn is_legal(&self, mv: Move, in_check: bool) -> bool {
         match mv.kind() {
             _ if in_check => return self.make_legal_move(mv).is_some(),
@@ -365,7 +362,7 @@ impl Board {
         blockers
     }
 
-    /// [`Board::is_legal`], with what `info` already worked out for this position. Only
+    /// `Board::is_legal`, with what `info` already worked out for this position. Only
     /// en passant, and the king's moves in check, still get made
     pub fn is_legal_with(&self, mv: Move, info: &CheckInfo) -> bool {
         let (from, to) = (mv.from(), mv.to());

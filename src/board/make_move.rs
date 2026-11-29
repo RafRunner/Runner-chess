@@ -6,6 +6,7 @@ use crate::{
 };
 
 impl Board {
+    #[must_use]
     pub fn make_move(&self, mv: Move) -> Self {
         let mut next = self.clone();
 

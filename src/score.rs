@@ -45,6 +45,7 @@ impl Score {
 
     /// When storing on the tt, we remove the ply from the score to indicate
     /// the mate score from the position at ply, not the root
+    #[must_use]
     pub fn to_tt(self, ply: u32) -> Self {
         if self.is_mate() {
             if self > Self::DRAW {
@@ -58,6 +59,8 @@ impl Score {
     }
 
     /// Opposite of to_tt
+    #[must_use]
+    #[expect(clippy::wrong_self_convention, reason = "pairs with to_tt")]
     pub fn from_tt(self, ply: u32) -> Self {
         if self.is_mate() {
             if self > Self::DRAW {

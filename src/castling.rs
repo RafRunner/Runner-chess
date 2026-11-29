@@ -31,6 +31,7 @@ impl CastlingRights {
         self.0 | right.0 == self.0
     }
 
+    #[must_use]
     pub fn update_move(self, mv: Move) -> Self {
         Self(self.0 & Self::CASTLE_MASK[mv.from()] & Self::CASTLE_MASK[mv.to()])
     }

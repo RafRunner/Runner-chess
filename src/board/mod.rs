@@ -280,6 +280,7 @@ impl Board {
     }
 
     /// Passes the turn. Does not check if the returned position is legal
+    #[must_use]
     pub fn make_null_move(&self) -> Self {
         let mut null = self.clone();
         null.side_to_move = self.side_to_move().oposite();

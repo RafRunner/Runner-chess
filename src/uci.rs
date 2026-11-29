@@ -167,7 +167,8 @@ impl<W: Write + Clone + Send + 'static> Uci<W> {
         uci
     }
 
-    pub fn board(&self) -> &Board {
+    #[cfg(test)]
+    pub(crate) fn board(&self) -> &Board {
         &self.board
     }
 

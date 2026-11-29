@@ -14,6 +14,7 @@ impl Color {
         self as usize
     }
 
+    #[must_use]
     pub const fn oposite(self) -> Self {
         match self {
             Self::White => Self::Black,
