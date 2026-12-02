@@ -8,6 +8,30 @@ Every version is a git tag, built into `engines/` by `scripts/build-engine.sh`.
 - **Strength** is what was measured with `scripts/match.sh` against the previous
   version, unless stated otherwise. Where nothing is listed, no match was recorded.
 
+## 1.15.0 - 2026-12-02
+
+### Changed
+- A new network, `nets/net-013.bin`, the same `(768x4hm -> 256)x2 -> 1x8` trained the
+  same way on 556 million positions: 263 million of 1.14.1, with those of 1.8.0 and
+  1.7.0. The engine divides its output by 1.17, from 1.08, to keep the scale of the
+  scores.
+- `pub` only for what `main.rs` uses, `#[must_use]` on the methods that return a
+  changed copy, and `generate_captures`, which nothing called, removed.
+
+### Measured
+- Bench: 21695, from 19726. At depths 10, 13 and 16 the node counts stay within 2% of
+  1.14.1's, to either side.
+- Strength: +29.4 ± 13.3 Elo against master with net-012, an SPRT [0, 10] accepted
+  after 734 games (145 wins, 83 losses, 506 draws) on an m8g.4xlarge, at 10+0.1 here
+  scaled by its speed.
+- Against Stockfish 19 limited by `UCI_Elo = 3190`, its highest, at 10+0.1 with a
+  thread and 16 MB each, from `8moves_v3.pgn`: +69 ± 26 Elo in 400 games (161 wins, 83
+  losses, 156 draws). Unlimited, it won 32 of 37 games and drew 5.
+- Against Stockfish 19 at depth 18, on the 2934 positions: an error of 88 as a static
+  evaluation, from 90, and of 78 at 5000 nodes, the same; with the kings on opposite
+  wings, 106 and 86, from 107 and 84.
+- Quantisation moves the output by up to 10.4 centipawns on the reference positions.
+
 ## 1.14.1 - 2026-11-28
 
 The same search, faster on Linux, and the first version with binaries in a release.
