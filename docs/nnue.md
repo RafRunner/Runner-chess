@@ -393,6 +393,26 @@ Other engines that document it found 4 mirrored buckets neutral at 150 million
 positions and worth it from about 300 million, and use 1 to 3 billion for 8 or 10:
 the gap of net-012 says more data would help it too.
 
+### `net-013`
+
+net-012's network and recipe, 30 passes with `wdl = 0.3`, on a newer window: 263 million
+positions of 1.14.1, 203 million played on AWS and 60 million here, with the 203 million
+of 1.8.0 and the 91 million of 1.7.0, 556 million. Next to 1.7.0's, the games of 1.14.1
+have some 2 points more draws and more positions close to 0.
+
+| | validation-1.8.0 | 1.2.0 | static evaluation | opposite wings | 5000 nodes | opposite wings |
+|---|---|---|---|---|---|---|
+| net-012 | 0.01063, 0.06974, 0.00521 | 0.07372, 1.07 | 90, 0.695 | 107 | 78, 0.734 | 84 |
+| net-013 | 0.01051, 0.06924, 0.00525 | 0.07355, 1.16 | 88, 0.706 | 106 | 78, 0.741 | 86 |
+
+The losses are those of `validate` with `wdl = 0.3`: total, against the result, against
+the score; for 1.2.0, against the result, and how many times its scores the network
+gives. Against Stockfish, on 1.14.1's search, the error and the correlation. It follows
+the result a little better and the score of 1.8.0's searches the same, and the engine
+divides its output by 1.17 now. Against master with net-012, +29.4 ± 13.3 Elo (H1 in
+734 games on AWS). The kings on opposite wings are still where it errs the most, and
+gained nothing.
+
 ## 5. In the engine
 
 - **Inputs**: for each side's view, `(own piece ? 0 : 384) + 64 x kind + square`, with

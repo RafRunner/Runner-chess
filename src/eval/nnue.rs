@@ -59,7 +59,7 @@ const _: () = assert!(HIDDEN_SIZE as i64 * (QA * QA) as i64 * MAX_OUTPUT_WEIGHT 
 
 macro_rules! network_name {
     () => {
-        "net-012"
+        "net-013"
     };
 }
 pub const NETWORK_NAME: &str = network_name!();
@@ -590,31 +590,31 @@ mod tests {
         );
     }
 
-    /// `trainer/checkpoints/net-012-evals.txt`, before quantising
+    /// `trainer/checkpoints/net-013-evals.txt`, before quantising
     const TRAINER_EVALS: [(&str, f32); 9] = [
-        (Board::STARTPOS, 66.3),
+        (Board::STARTPOS, 67.8),
         (
             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
-            -10.9,
+            -6.3,
         ),
-        (KIWIPETE, -143.5),
+        (KIWIPETE, -196.2),
         (
             "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
-            59.9,
+            58.1,
         ),
         (
             "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR b KQkq - 2 3",
-            59.9,
+            58.1,
         ),
-        ("4k3/8/8/8/8/8/PPP5/4K2R w K - 0 1", 2707.7),
-        ("4k2r/ppp5/8/8/8/8/8/4K3 b k - 0 1", 2707.7),
+        ("4k3/8/8/8/8/8/PPP5/4K2R w K - 0 1", 3164.5),
+        ("4k2r/ppp5/8/8/8/8/8/4K3 b k - 0 1", 3164.5),
         // output buckets 4 and 0
-        ("r4rk1/pp3ppp/8/8/8/8/PP3PPP/R4RK1 w - - 0 1", 42.2),
-        ("8/8/8/4k3/8/8/2BN4/4K3 w - - 0 1", 340.5),
+        ("r4rk1/pp3ppp/8/8/8/8/PP3PPP/R4RK1 w - - 0 1", 58.4),
+        ("8/8/8/4k3/8/8/2BN4/4K3 w - - 0 1", 409.3),
     ];
 
-    /// Rounding net-012's weights moves these positions by up to 10.1, toward the side to
-    /// move in the openings, and by 7.9 at most elsewhere. It depends on the network:
+    /// Rounding net-013's weights moves these positions by up to 8.5, toward the side to
+    /// move in the openings, and by 10.4 at most elsewhere. It depends on the network:
     /// net-010's moved by up to 20.3, net-006's by 2.7
     const QUANTISATION_ERROR: f32 = 25.0;
 

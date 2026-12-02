@@ -10,9 +10,9 @@ use crate::{
     square::Square,
 };
 
-/// On the positions of 1.2.0, net-012 gives 1.07x their scores, as part of what it
+/// On the positions of 1.2.0, net-013 gives 1.16x their scores, as part of what it
 /// learned is the result of the game.
-const NETWORK_INFLATION: i32 = 108;
+const NETWORK_INFLATION: i32 = 117;
 
 /// The `EvalNoise` option: a number in `[-amplitude, amplitude]` added to the static
 /// evaluations, so that the engine doesn't play every game the same. It comes from the
