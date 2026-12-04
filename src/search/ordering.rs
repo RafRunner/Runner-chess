@@ -22,19 +22,30 @@ pub struct MoveOrdering {
     line: [Option<(Piece, Square)>; Score::MAX_PLY as usize + 2],
     pub(super) corrections: Corrections,
     /// While a node waits to key its quiet moves ([`MovePicker::new_deferred`]), each
-    /// write to `history` and `continuations`, by its [`Journal`] index, with the value it
-    /// overwrote. The node then takes the tables back to how they were as it started
-    journal: Vec<(u32, i32)>,
+    /// write to `history` and `continuations`. The node then takes the tables back to how
+    /// they were as it started
+    journal: Vec<Write>,
     /// The nodes waiting, on the line being searched
     waiting: u32,
 }
 
-/// Where a write of the [`MoveOrdering`] journal went: `history` flattened, or
-/// `continuations` flattened with [`Journal::CONTINUATION`] set
-struct Journal;
-
-impl Journal {
-    const CONTINUATION: u32 = 1 << 31;
+/// A write to the tables of [`MoveOrdering`], by where it went, with the value it
+/// overwrote
+#[derive(Clone, Copy)]
+enum Write {
+    History {
+        color: Color,
+        from: Square,
+        to: Square,
+        old: i32,
+    },
+    Continuation {
+        before: Piece,
+        sq: Square,
+        piece: Piece,
+        to: Square,
+        old: i16,
+    },
 }
 
 impl MoveOrdering {
@@ -120,23 +131,28 @@ impl MoveOrdering {
     /// entry holds: in reverse, it takes the tables back to how they were at `start`, and
     /// then forward, to how they are now
     fn swap_journal(&mut self, start: usize, rewind: bool) {
-        let history = self.history.as_flattened_mut().as_flattened_mut();
-        let continuations = self
-            .continuations
-            .as_flattened_mut()
-            .as_flattened_mut()
-            .as_flattened_mut();
-        let mut swap = |&mut (idx, ref mut value): &mut (u32, i32)| {
-            if idx & Journal::CONTINUATION != 0 {
-                let entry = &mut continuations[(idx & !Journal::CONTINUATION) as usize];
-                let now = i32::from(*entry);
-                *entry = *value as i16;
-                *value = now;
-            } else {
-                std::mem::swap(&mut history[idx as usize], value);
-            }
+        let Self {
+            history,
+            continuations,
+            journal,
+            ..
+        } = self;
+        let mut swap = |write: &mut Write| match write {
+            Write::History {
+                color,
+                from,
+                to,
+                old,
+            } => std::mem::swap(&mut history[*color][*from][*to], old),
+            Write::Continuation {
+                before,
+                sq,
+                piece,
+                to,
+                old,
+            } => std::mem::swap(&mut continuations[*before][*sq][*piece][*to], old),
         };
-        let entries = &mut self.journal[start..];
+        let entries = &mut journal[start..];
         if rewind {
             entries.iter_mut().rev().for_each(&mut swap);
         } else {
@@ -182,14 +198,16 @@ impl MoveOrdering {
     fn update_continuations(&mut self, node: NodeInfo, mv: Move, bonus: i32) {
         let piece = node.board.piece_at(mv.from()).expect("a piece moves");
         for (before, sq) in self.before(node.ply).into_iter().flatten() {
-            if self.waiting > 0 {
-                let idx = (((before.index() * 64 + sq.index()) * 12 + piece.index()) * 64
-                    + mv.to().index()) as u32;
-                let old = self.continuations[before][sq][piece][mv.to()];
-                self.journal
-                    .push((idx | Journal::CONTINUATION, i32::from(old)));
-            }
             let entry = &mut self.continuations[before][sq][piece][mv.to()];
+            if self.waiting > 0 {
+                self.journal.push(Write::Continuation {
+                    before,
+                    sq,
+                    piece,
+                    to: mv.to(),
+                    old: *entry,
+                });
+            }
             let h = i32::from(*entry);
             *entry = (h + bonus - h * bonus.abs() / Self::MAX_BONUS) as i16;
         }
@@ -213,8 +231,12 @@ impl MoveOrdering {
         let history = &mut self.history[color];
         let h = history[mv.from()][mv.to()];
         if self.waiting > 0 {
-            let idx = (color.index() * 64 + mv.from().index()) * 64 + mv.to().index();
-            self.journal.push((idx as u32, h));
+            self.journal.push(Write::History {
+                color,
+                from: mv.from(),
+                to: mv.to(),
+                old: h,
+            });
         }
         history[mv.from()][mv.to()] += bonus - h * bonus.abs() / Self::MAX_BONUS;
     }
