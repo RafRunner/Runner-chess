@@ -85,8 +85,8 @@ pub const SEARCH_BENCH: [(&str, &str); 6] = [
     ),
 ];
 
-/// Under 3 seconds in release on an Apple M4.
-pub const SEARCH_BENCH_DEPTH: u32 = 6;
+/// About 2 million nodes, under a second in release on an Apple M4.
+pub const SEARCH_BENCH_DEPTH: u32 = 15;
 
 #[derive(Debug)]
 pub enum BenchError {

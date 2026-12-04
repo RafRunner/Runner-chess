@@ -2,9 +2,10 @@
 
 Every version is a git tag, built into `engines/` by `scripts/build-engine.sh`.
 
-- **Bench** is the node count of `runner-chess bench search` (depth 6), measured on
-  each tag's own binary. It only changes when the search does, so a refactor keeps
-  it and any other change shows up in it.
+- **Bench** is the node count of `runner-chess bench search`, measured on each tag's
+  own binary: at depth 6 up to 1.15.0, at depth 15 after it, where 1.15.0 counts
+  1980407. It only changes when the search does, so a refactor keeps it and any other
+  change shows up in it.
 - **Strength** is what was measured with `scripts/match.sh` against the previous
   version, unless stated otherwise. Where nothing is listed, no match was recorded.
 
@@ -31,6 +32,9 @@ Every version is a git tag, built into `engines/` by `scripts/build-engine.sh`.
   evaluation, from 90, and of 78 at 5000 nodes, the same; with the kings on opposite
   wings, 106 and 86, from 107 and 84.
 - Quantisation moves the output by up to 10.4 centipawns on the reference positions.
+- Tried and left out, against this version: the evaluation scaled by
+  `(200 - halfmove clock) / 200`, so that the search sees the draw of the fifty moves
+  coming, -6.9 ± 5.2 Elo in 3820 games at 10+0.1, an SPRT [0, 5] stopped at LLR -2.71.
 
 ## 1.14.1 - 2026-11-28
 
