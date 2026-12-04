@@ -82,6 +82,64 @@ impl Board {
         moves
     }
 
+    /// Whether the generators give `mv` here, without generating: a move from the table,
+    /// which may be of another position, gets tried before the others are generated
+    pub fn is_pseudo_legal(&self, mv: Move) -> bool {
+        let us = self.side_to_move();
+        let (from, to) = (mv.from(), mv.to());
+        let Some(piece) = self.piece_at(from).filter(|p| p.color() == us) else {
+            return false;
+        };
+        let target = self.piece_at(to);
+        if target.is_some_and(|p| p.color() == us) {
+            return false;
+        }
+        let is_pawn = piece.kind() == PieceKind::Pawn;
+        let forward = if us == Color::White {
+            Delta::NORTH
+        } else {
+            Delta::SOUTH
+        };
+
+        match mv.kind() {
+            MoveKind::Castle => {
+                let mut castles = Vec::new();
+                self.generate_castling(&mut castles);
+                castles.contains(&mv)
+            }
+            MoveKind::EnPassant => {
+                is_pawn && self.en_passant() == Some(to) && PAWN_ATTACKS[us][from].contains(to)
+            }
+            MoveKind::DoublePush => {
+                let home = if us == Color::White { 1 } else { 6 };
+                let over = from.offset(forward);
+                is_pawn
+                    && from.rank() == home
+                    && over.and_then(|sq| sq.offset(forward)) == Some(to)
+                    && over.is_some_and(|sq| self.piece_at(sq).is_none())
+                    && target.is_none()
+            }
+            kind => {
+                let promotes = is_pawn && (to.rank() == 0 || to.rank() == 7);
+                if mv.is_capture() != target.is_some() || mv.is_promotion() != promotes {
+                    return false;
+                }
+                debug_assert!(matches!(
+                    kind,
+                    MoveKind::Normal
+                        | MoveKind::Capture
+                        | MoveKind::Promotion(_)
+                        | MoveKind::PromotionCapture(_)
+                ));
+                match (is_pawn, target) {
+                    (true, Some(_)) => PAWN_ATTACKS[us][from].contains(to),
+                    (true, None) => from.offset(forward) == Some(to),
+                    (false, _) => attacks(piece, from, self.all_pieces_bb()).contains(to),
+                }
+            }
+        }
+    }
+
     /// The moves of every piece but the pawns, to the squares of `allowed`
     fn generate_piece_moves(&self, allowed: BitBoard, moves: &mut Vec<Move>) {
         let us = self.side_to_move();
@@ -468,6 +526,37 @@ mod tests {
 
     const KIWIPETE_BLACK: &str =
         "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1";
+
+    #[test]
+    fn pseudo_legal_is_what_gets_generated() {
+        let mut positions: Vec<Board> = PERFT_POSITIONS
+            .into_iter()
+            .chain([KIWIPETE_BLACK, CASTLING_WHITE, CASTLING_BLACK])
+            .map(board)
+            .collect();
+        let next: Vec<Board> = positions
+            .iter()
+            .flat_map(|position| position.legal_successors().map(|(_, next)| next))
+            .collect();
+        positions.extend(next);
+        // every move that has a kind: the flags 0b0011, 0b0110 and 0b0111 have none
+        let all: Vec<Move> = (1..=u16::MAX)
+            .filter(|raw| ![0b0011, 0b0110, 0b0111].contains(&(raw >> 12)))
+            .map(Move::from_raw)
+            .collect();
+
+        for position in positions {
+            let generated: HashSet<Move> = position.generate_moves().into_iter().collect();
+            for &mv in &all {
+                assert_eq!(
+                    position.is_pseudo_legal(mv),
+                    generated.contains(&mv),
+                    "{} {mv:?}",
+                    position.to_fen()
+                );
+            }
+        }
+    }
 
     const BISHOP_FROM_D4: [&str; 13] = [
         "a1", "b2", "c3", "e5", "f6", "g7", "h8", "a7", "b6", "c5", "e3", "f2", "g1",
