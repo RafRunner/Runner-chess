@@ -82,64 +82,6 @@ impl Board {
         moves
     }
 
-    /// Whether the generators give `mv` here, without generating: a move from the table,
-    /// which may be of another position, gets tried before the others are generated
-    pub fn is_pseudo_legal(&self, mv: Move) -> bool {
-        let us = self.side_to_move();
-        let (from, to) = (mv.from(), mv.to());
-        let Some(piece) = self.piece_at(from).filter(|p| p.color() == us) else {
-            return false;
-        };
-        let target = self.piece_at(to);
-        if target.is_some_and(|p| p.color() == us) {
-            return false;
-        }
-        let is_pawn = piece.kind() == PieceKind::Pawn;
-        let forward = if us == Color::White {
-            Delta::NORTH
-        } else {
-            Delta::SOUTH
-        };
-
-        match mv.kind() {
-            MoveKind::Castle => {
-                let mut castles = Vec::new();
-                self.generate_castling(&mut castles);
-                castles.contains(&mv)
-            }
-            MoveKind::EnPassant => {
-                is_pawn && self.en_passant() == Some(to) && PAWN_ATTACKS[us][from].contains(to)
-            }
-            MoveKind::DoublePush => {
-                let home = if us == Color::White { 1 } else { 6 };
-                let over = from.offset(forward);
-                is_pawn
-                    && from.rank() == home
-                    && over.and_then(|sq| sq.offset(forward)) == Some(to)
-                    && over.is_some_and(|sq| self.piece_at(sq).is_none())
-                    && target.is_none()
-            }
-            kind => {
-                let promotes = is_pawn && (to.rank() == 0 || to.rank() == 7);
-                if mv.is_capture() != target.is_some() || mv.is_promotion() != promotes {
-                    return false;
-                }
-                debug_assert!(matches!(
-                    kind,
-                    MoveKind::Normal
-                        | MoveKind::Capture
-                        | MoveKind::Promotion(_)
-                        | MoveKind::PromotionCapture(_)
-                ));
-                match (is_pawn, target) {
-                    (true, Some(_)) => PAWN_ATTACKS[us][from].contains(to),
-                    (true, None) => from.offset(forward) == Some(to),
-                    (false, _) => attacks(piece, from, self.all_pieces_bb()).contains(to),
-                }
-            }
-        }
-    }
-
     /// The moves of every piece but the pawns, to the squares of `allowed`
     fn generate_piece_moves(&self, allowed: BitBoard, moves: &mut Vec<Move>) {
         let us = self.side_to_move();
@@ -420,8 +362,69 @@ impl Board {
         blockers
     }
 
+    /// Whether the generators give `mv` here, without generating: a move from the table,
+    /// which may be of another position, gets tried before the others are generated. The
+    /// first half of telling a move is legal: [`Board::is_legal_with`] takes it from there
+    pub fn is_pseudo_legal(&self, mv: Move) -> bool {
+        let us = self.side_to_move();
+        let (from, to) = (mv.from(), mv.to());
+        let Some(piece) = self.piece_at(from).filter(|p| p.color() == us) else {
+            return false;
+        };
+        let target = self.piece_at(to);
+        if target.is_some_and(|p| p.color() == us) {
+            return false;
+        }
+        let is_pawn = piece.kind() == PieceKind::Pawn;
+        let forward = if us == Color::White {
+            Delta::NORTH
+        } else {
+            Delta::SOUTH
+        };
+
+        match mv.kind() {
+            MoveKind::Castle => {
+                let mut castles = Vec::new();
+                self.generate_castling(&mut castles);
+                castles.contains(&mv)
+            }
+            MoveKind::EnPassant => {
+                is_pawn && self.en_passant() == Some(to) && PAWN_ATTACKS[us][from].contains(to)
+            }
+            MoveKind::DoublePush => {
+                let home = if us == Color::White { 1 } else { 6 };
+                let over = from.offset(forward);
+                is_pawn
+                    && from.rank() == home
+                    && over.and_then(|sq| sq.offset(forward)) == Some(to)
+                    && over.is_some_and(|sq| self.piece_at(sq).is_none())
+                    && target.is_none()
+            }
+            kind => {
+                let promotes = is_pawn && (to.rank() == 0 || to.rank() == 7);
+                if mv.is_capture() != target.is_some() || mv.is_promotion() != promotes {
+                    return false;
+                }
+                debug_assert!(matches!(
+                    kind,
+                    MoveKind::Normal
+                        | MoveKind::Capture
+                        | MoveKind::Promotion(_)
+                        | MoveKind::PromotionCapture(_)
+                ));
+                match (is_pawn, target) {
+                    (true, Some(_)) => PAWN_ATTACKS[us][from].contains(to),
+                    (true, None) => from.offset(forward) == Some(to),
+                    (false, _) => attacks(piece, from, self.all_pieces_bb()).contains(to),
+                }
+            }
+        }
+    }
+
     /// `Board::is_legal`, with what `info` already worked out for this position. Only
-    /// en passant, and the king's moves in check, still get made
+    /// en passant, and the king's moves in check, still get made. The second half of
+    /// telling a move is legal: `mv` has to be one the generators give, which
+    /// [`Board::is_pseudo_legal`] tells for a move that didn't come from them
     pub fn is_legal_with(&self, mv: Move, info: &CheckInfo) -> bool {
         let (from, to) = (mv.from(), mv.to());
         let in_check = !info.checkers.is_empty();
