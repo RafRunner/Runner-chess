@@ -9,6 +9,31 @@ Every version is a git tag, built into `engines/` by `scripts/build-engine.sh`.
 - **Strength** is what was measured with `scripts/match.sh` against the previous
   version, unless stated otherwise. Where nothing is listed, no match was recorded.
 
+## 1.15.1 - 2026-12-07
+
+The same search, faster: the moves of a node are generated only when their turn comes.
+
+### Changed
+- The noisy moves are generated when the picker gets to them, in `negamax` and in
+  quiescence, and the quiet ones too up to depth 8, so that a node that cuts on the
+  move from the table or on a capture never generates nor keys the rest. That move is
+  checked by `Board::is_pseudo_legal`, without generating.
+- The quiet moves still get the keys of the start of the node: `MoveOrdering` keeps a
+  journal of the writes to the histories while a node waits, takes them back to key
+  the moves and puts them again. Deeper than 8 they are keyed at the start, as
+  before, which keeps the journal short.
+
+### Measured
+- Bench: 1980407, the same, as are the node counts at depths 18 and 21.
+- Speed, 7 interleaved rounds of `bench search` on an Apple M4 Pro: the best time
+  6.0% shorter at depth 15, 4.7% at 18 and 8.2% at 21, and the median about 8% at the
+  three.
+  No match was played, the tree being the same.
+- Under cachegrind, on `bench search`: 5.5% fewer instructions and 7.8% fewer misses
+  of the L1 data cache.
+- Tried and left out: a copy of the histories at each node in place of the journal,
+  19 KB a node, which cost about 15%, more than the gain.
+
 ## 1.15.0 - 2026-12-02
 
 ### Changed
