@@ -34,6 +34,10 @@ use crate::{
 
 /// Nodes without a move from the table get a ply less from this depth on
 const IIR_MIN_DEPTH: u32 = 4;
+/// Up to this depth the quiet moves wait for their turn to be generated and keyed (see
+/// [`MovePicker::new_deferred`]). Deeper, the writes the node would have to take back
+/// grow with its tree
+const DEFER_QUIETS_MAX_DEPTH: u32 = 8;
 
 /// A search of one position, from `go` to `bestmove`. `'search` is how long it can use
 /// what it borrows from the engine: the table and the `stop` flag.
@@ -304,12 +308,15 @@ impl<'search> Searcher<'search> {
         quiets_tried.clear();
 
         let buffers = mem::take(&mut self.move_buffers[ply]);
-        let mut moves = MovePicker::new(node.board, tt_move, self.ordering, node.ply, buffers)
-            .into_iterator(node.board);
+        let mut moves = if node.depth <= DEFER_QUIETS_MAX_DEPTH {
+            MovePicker::new_deferred(node.board, tt_move, self.ordering, node.ply, buffers)
+        } else {
+            MovePicker::new(node.board, tt_move, self.ordering, node.ply, buffers)
+        };
         let mut legal_moves = 0;
         let info = node.board.check_info(in_check);
 
-        for mv in moves.by_ref() {
+        while let Some(mv) = moves.next_with(node.board, self.ordering) {
             // decided before making the move, since most moves that get here are pruned
             let gives_check = node.board.gives_check_with(mv, &info);
             if Some(mv) == excluded || !node.board.is_legal_with(mv, &info) {
@@ -357,7 +364,7 @@ impl<'search> Searcher<'search> {
                 quiets_tried.push(mv);
             }
         }
-        self.move_buffers[ply] = moves.into_buffers();
+        self.move_buffers[ply] = moves.finish(self.ordering);
         self.quiets_tried[ply] = quiets_tried;
 
         if legal_moves == 0 {

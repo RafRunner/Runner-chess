@@ -21,6 +21,31 @@ pub struct MoveOrdering {
     /// searched: `None` at the root and after a null move
     line: [Option<(Piece, Square)>; Score::MAX_PLY as usize + 2],
     pub(super) corrections: Corrections,
+    /// While a node waits to key its quiet moves ([`MovePicker::new_deferred`]), each
+    /// write to `history` and `continuations`. The node then takes the tables back to how
+    /// they were as it started
+    journal: Vec<Write>,
+    /// The nodes waiting, on the line being searched
+    waiting: u32,
+}
+
+/// A write to the tables of [`MoveOrdering`], by where it went, with the value it
+/// overwrote
+#[derive(Clone, Copy)]
+enum Write {
+    History {
+        color: Color,
+        from: Square,
+        to: Square,
+        old: i32,
+    },
+    Continuation {
+        before: Piece,
+        sq: Square,
+        piece: Piece,
+        to: Square,
+        old: i16,
+    },
 }
 
 impl MoveOrdering {
@@ -43,6 +68,8 @@ impl MoveOrdering {
                 .expect("12 pieces"),
             line: [None; Score::MAX_PLY as usize + 2],
             corrections: Corrections::new(),
+            journal: Vec::new(),
+            waiting: 0,
         }
     }
 
@@ -65,6 +92,8 @@ impl MoveOrdering {
             *bonus /= 2;
         }
         self.line = [None; Score::MAX_PLY as usize + 2];
+        self.journal.clear();
+        self.waiting = 0;
     }
 
     pub fn clear(&mut self) {
@@ -80,6 +109,55 @@ impl MoveOrdering {
         }
         self.corrections.clear();
         self.line = [None; Score::MAX_PLY as usize + 2];
+        self.journal.clear();
+        self.waiting = 0;
+    }
+
+    /// A node starts waiting to key its quiet moves: the journal position it will take
+    /// the tables back to
+    fn start_waiting(&mut self) -> usize {
+        self.waiting += 1;
+        self.journal.len()
+    }
+
+    fn stop_waiting(&mut self) {
+        self.waiting -= 1;
+        if self.waiting == 0 {
+            self.journal.clear();
+        }
+    }
+
+    /// Swaps the value in the tables of each write from `start` with the one its journal
+    /// entry holds: in reverse, it takes the tables back to how they were at `start`, and
+    /// then forward, to how they are now
+    fn swap_journal(&mut self, start: usize, rewind: bool) {
+        let Self {
+            history,
+            continuations,
+            journal,
+            ..
+        } = self;
+        let mut swap = |write: &mut Write| match write {
+            Write::History {
+                color,
+                from,
+                to,
+                old,
+            } => std::mem::swap(&mut history[*color][*from][*to], old),
+            Write::Continuation {
+                before,
+                sq,
+                piece,
+                to,
+                old,
+            } => std::mem::swap(&mut continuations[*before][*sq][*piece][*to], old),
+        };
+        let entries = &mut journal[start..];
+        if rewind {
+            entries.iter_mut().rev().for_each(&mut swap);
+        } else {
+            entries.iter_mut().for_each(&mut swap);
+        }
     }
 
     /// `mv`, made on `parent`, leads to the node at `ply` (`None` passes)
@@ -121,6 +199,15 @@ impl MoveOrdering {
         let piece = node.board.piece_at(mv.from()).expect("a piece moves");
         for (before, sq) in self.before(node.ply).into_iter().flatten() {
             let entry = &mut self.continuations[before][sq][piece][mv.to()];
+            if self.waiting > 0 {
+                self.journal.push(Write::Continuation {
+                    before,
+                    sq,
+                    piece,
+                    to: mv.to(),
+                    old: *entry,
+                });
+            }
             let h = i32::from(*entry);
             *entry = (h + bonus - h * bonus.abs() / Self::MAX_BONUS) as i16;
         }
@@ -143,6 +230,14 @@ impl MoveOrdering {
     fn update_history(&mut self, color: Color, mv: Move, bonus: i32) {
         let history = &mut self.history[color];
         let h = history[mv.from()][mv.to()];
+        if self.waiting > 0 {
+            self.journal.push(Write::History {
+                color,
+                from: mv.from(),
+                to: mv.to(),
+                old: h,
+            });
+        }
         history[mv.from()][mv.to()] += bonus - h * bonus.abs() / Self::MAX_BONUS;
     }
 
@@ -268,6 +363,12 @@ pub(super) struct MovePicker {
     next_losing: usize,
     /// Where the moves get generated, before getting their keys
     generated: Vec<Move>,
+    /// For [`MovePicker::new_deferred`], until the quiet moves get their keys: the journal
+    /// position of the [`MoveOrdering`] as the node started
+    deferred: Option<usize>,
+    /// What generates the noisy moves, until their turn comes
+    noisy_generator: Option<fn(&Board, &mut Vec<Move>)>,
+    ply: u32,
 }
 
 /// The lists of a [`MovePicker`], which the search hands from one node to the next of the
@@ -293,6 +394,8 @@ enum Stage {
 }
 
 impl MovePicker {
+    /// The move from the table, if the generators would give it here, is tried before
+    /// any other gets generated
     pub(super) fn new(
         board: &Board,
         tt_move: Option<Move>,
@@ -301,24 +404,48 @@ impl MovePicker {
         buffers: MoveBuffers,
     ) -> Self {
         let mut picker = Self::empty(Stage::TtMove { keep_losing: true }, buffers);
-        let mut generated_tt_move = false;
+        picker.tt_move = tt_move.filter(|&mv| board.is_pseudo_legal(mv));
+        picker.noisy_generator = Some(Board::generate_noisy_into);
 
-        board.generate_noisy_into(&mut picker.generated);
-        generated_tt_move |= tt_move.is_some_and(|mv| picker.generated.contains(&mv));
-        pack_into(&picker.generated, &mut picker.noisy, |mv| {
-            MoveOrdering::noisy_key(board, mv)
-        });
-
-        picker.generated.clear();
         board.generate_quiets_into(&mut picker.generated);
-        generated_tt_move |= tt_move.is_some_and(|mv| picker.generated.contains(&mv));
         let continuations = ordering.continuations_at(ply);
         pack_into(&picker.generated, &mut picker.quiets, |mv| {
             ordering.quiet_key(board, ply, continuations, mv)
         });
-
-        picker.tt_move = tt_move.filter(|_| generated_tt_move);
         picker
+    }
+
+    /// The same order as [`MovePicker::new`], but the quiet moves only get generated and
+    /// keyed when their turn comes, since the moves before them often cut. They get the
+    /// keys they would have as the node starts: the ordering takes back what the
+    /// searches of the moves before them wrote
+    pub(super) fn new_deferred(
+        board: &Board,
+        tt_move: Option<Move>,
+        ordering: &mut MoveOrdering,
+        ply: u32,
+        buffers: MoveBuffers,
+    ) -> Self {
+        let mut picker = Self::empty(Stage::TtMove { keep_losing: true }, buffers);
+        picker.tt_move = tt_move.filter(|&mv| board.is_pseudo_legal(mv));
+        picker.noisy_generator = Some(Board::generate_noisy_into);
+        picker.ply = ply;
+        picker.deferred = Some(ordering.start_waiting());
+        picker
+    }
+
+    /// The quiet moves with the keys of the ordering at journal position `start`
+    fn key_deferred_quiets(&mut self, board: &Board, ordering: &mut MoveOrdering, start: usize) {
+        self.generated.clear();
+        board.generate_quiets_into(&mut self.generated);
+        let ply = self.ply;
+        ordering.swap_journal(start, true);
+        let continuations = ordering.continuations_at(ply);
+        pack_into(&self.generated, &mut self.quiets, |mv| {
+            ordering.quiet_key(board, ply, continuations, mv)
+        });
+        ordering.swap_journal(start, false);
+        ordering.stop_waiting();
     }
 
     /// Only the captures that don't lose material in the exchange, for quiescence: the
@@ -326,12 +453,9 @@ impl MovePicker {
     /// the captures, whatever it loses: a search already found it the best there
     pub(super) fn new_captures(board: &Board, tt_move: Option<Move>, buffers: MoveBuffers) -> Self {
         let mut picker = Self::empty(Stage::TtMove { keep_losing: false }, buffers);
-        board.generate_captures_into(&mut picker.generated);
-        // only a capture this generates: the table's move may be quiet, from negamax
-        picker.tt_move = tt_move.filter(|mv| picker.generated.contains(mv));
-        pack_into(&picker.generated, &mut picker.noisy, |mv| {
-            MoveOrdering::noisy_key(board, mv)
-        });
+        // only a capture: the table's move may be quiet, from negamax
+        picker.tt_move = tt_move.filter(|&mv| mv.is_capture() && board.is_pseudo_legal(mv));
+        picker.noisy_generator = Some(Board::generate_captures_into);
         picker
     }
 
@@ -357,6 +481,9 @@ impl MovePicker {
             losing_captures,
             next_losing: 0,
             generated,
+            deferred: None,
+            noisy_generator: None,
+            ply: 0,
         }
     }
 
@@ -369,7 +496,24 @@ impl MovePicker {
         }
     }
 
+    /// The lists back, for the next node of the same ply
+    pub(super) fn finish(self, ordering: &mut MoveOrdering) -> MoveBuffers {
+        if self.deferred.is_some() {
+            ordering.stop_waiting();
+        }
+        self.into_buffers()
+    }
+
+    /// The next move of a picker from [`MovePicker::new_deferred`], or any other
+    pub(super) fn next_with(&mut self, board: &Board, ordering: &mut MoveOrdering) -> Option<Move> {
+        self.pick(board, Some(ordering))
+    }
+
     pub(super) fn next(&mut self, board: &Board) -> Option<Move> {
+        self.pick(board, None)
+    }
+
+    fn pick(&mut self, board: &Board, mut ordering: Option<&mut MoveOrdering>) -> Option<Move> {
         let tt_move = self.tt_move;
         loop {
             match self.stage {
@@ -380,6 +524,13 @@ impl MovePicker {
                     }
                 }
                 Stage::SortNoisy { keep_losing } => {
+                    if let Some(generate) = self.noisy_generator.take() {
+                        self.generated.clear();
+                        generate(board, &mut self.generated);
+                        pack_into(&self.generated, &mut self.noisy, |mv| {
+                            MoveOrdering::noisy_key(board, mv)
+                        });
+                    }
                     self.noisy.sort_unstable();
                     self.stage = Stage::GoodNoisy { keep_losing };
                 }
@@ -404,6 +555,10 @@ impl MovePicker {
                     self.stage = Stage::SortQuiets;
                 }
                 Stage::SortQuiets => {
+                    if let Some(start) = self.deferred.take() {
+                        let ordering = ordering.take().expect("a deferred picker has the ordering");
+                        self.key_deferred_quiets(board, ordering, start);
+                    }
                     self.quiets.sort_unstable();
                     self.stage = Stage::Quiets;
                 }
@@ -472,7 +627,9 @@ mod tests {
     use super::*;
     use crate::{
         search::{Budget, Searcher, TranspositionTable},
-        test_utils::{KIWIPETE, PERFT_POSITIONS, board, both_colors, find_move, legal_uci, sorted},
+        test_utils::{
+            KIWIPETE, PERFT_POSITIONS, board, both_colors, find_move, legal_uci, moves_of, sorted,
+        },
     };
 
     /// The legal moves of `fen` in the order the search tries them at `ply`, with `first`
@@ -989,5 +1146,64 @@ mod tests {
 
         assert_eq!(quiets(&ordered_with(&ordering, white, 0, None))[0], late);
         assert_eq!(ordered_with(&ordering, black, 0, None), before);
+    }
+
+    #[test]
+    fn deferring_keeps_the_order_whatever_the_move_from_the_table() {
+        let ordering = MoveOrdering::new();
+        for fen in PERFT_POSITIONS {
+            let position = board(fen);
+            let candidates = std::iter::once(None).chain(moves_of(&position).into_iter().map(Some));
+            for tt_move in candidates {
+                let mut deferred_ordering = MoveOrdering::new();
+                let mut picker = MovePicker::new_deferred(
+                    &position,
+                    tt_move,
+                    &mut deferred_ordering,
+                    0,
+                    MoveBuffers::default(),
+                );
+                let mut moves = Vec::new();
+                while let Some(mv) = picker.next_with(&position, &mut deferred_ordering) {
+                    moves.push(mv);
+                }
+                assert_eq!(
+                    moves,
+                    picked(&ordering, &position, 0, tt_move),
+                    "{fen} {tt_move:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_quiets_get_the_keys_of_the_node_start() {
+        let position = board(KIWIPETE);
+        let mut ordering = MoveOrdering::new();
+        let fresh = quiets(&ordered(KIWIPETE));
+        cut(&mut ordering, KIWIPETE, &fresh[fresh.len() - 1], 3, 9, &[]);
+        let at_start = picked(&ordering, &position, 2, None);
+
+        let mut picker =
+            MovePicker::new_deferred(&position, None, &mut ordering, 2, MoveBuffers::default());
+        let mut moves = vec![picker.next_with(&position, &mut ordering).unwrap()];
+        assert!(!moves[0].is_quiet());
+        // what the search of the first move teaches, at the plies below
+        let pushed = &fresh[fresh.len() / 2];
+        let tried: Vec<&str> = fresh[..3].iter().map(String::as_str).collect();
+        for _ in 0..1000 {
+            cut(&mut ordering, KIWIPETE, pushed, 3, 9, &tried);
+        }
+        let after = picked(&ordering, &position, 2, None);
+        assert_ne!(quiets(&after), quiets(&at_start));
+
+        while let Some(mv) = picker.next_with(&position, &mut ordering) {
+            moves.push(mv);
+        }
+        picker.finish(&mut ordering);
+        assert_eq!(moves, at_start);
+        // and the tables are back to what the cuts left
+        assert_eq!(picked(&ordering, &position, 2, None), after);
+        assert!(ordering.journal.is_empty());
     }
 }
