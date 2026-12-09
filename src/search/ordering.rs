@@ -21,7 +21,7 @@ pub struct MoveOrdering {
     /// searched: `None` at the root and after a null move
     line: [Option<(Piece, Square)>; Score::MAX_PLY as usize + 2],
     pub(super) corrections: Corrections,
-    /// While a node waits to key its quiet moves ([`MovePicker::new_deferred`]), each
+    /// While a node waits to key its quiet moves ([`NodePicker::deferred`]), each
     /// write to `history` and `continuations`. The node then takes the tables back to how
     /// they were as it started
     journal: Vec<Write>,
@@ -363,8 +363,8 @@ pub(super) struct MovePicker {
     next_losing: usize,
     /// Where the moves get generated, before getting their keys
     generated: Vec<Move>,
-    /// For [`MovePicker::new_deferred`], until the quiet moves get their keys: the journal
-    /// position of the [`MoveOrdering`] as the node started
+    /// For [`NodePicker::deferred`], until the quiet moves get their keys: the journal
+    /// position of the [`MoveOrdering`] as the node started. The picker stops before them
     deferred: Option<usize>,
     /// What generates the noisy moves, until their turn comes
     noisy_generator: Option<fn(&Board, &mut Vec<Move>)>,
@@ -415,11 +415,7 @@ impl MovePicker {
         picker
     }
 
-    /// The same order as [`MovePicker::new`], but the quiet moves only get generated and
-    /// keyed when their turn comes, since the moves before them often cut. They get the
-    /// keys they would have as the node starts: the ordering takes back what the
-    /// searches of the moves before them wrote
-    pub(super) fn new_deferred(
+    fn new_deferred(
         board: &Board,
         tt_move: Option<Move>,
         ordering: &mut MoveOrdering,
@@ -496,23 +492,11 @@ impl MovePicker {
         }
     }
 
-    /// The lists back, for the next node of the same ply
-    pub(super) fn finish(self, ordering: &mut MoveOrdering) -> MoveBuffers {
-        if self.deferred.is_some() {
-            ordering.stop_waiting();
-        }
-        self.into_buffers()
-    }
-
-    /// The next move of a picker from [`MovePicker::new_deferred`], or any other
-    pub(super) fn next_with(&mut self, board: &Board, ordering: &mut MoveOrdering) -> Option<Move> {
-        self.pick(board, Some(ordering))
-    }
-
     pub(super) fn next(&mut self, board: &Board) -> Option<Move> {
         self.pick(board, None)
     }
 
+    /// With the ordering only from [`NodePicker`], the one to have deferred quiets
     fn pick(&mut self, board: &Board, mut ordering: Option<&mut MoveOrdering>) -> Option<Move> {
         let tt_move = self.tt_move;
         loop {
@@ -556,7 +540,7 @@ impl MovePicker {
                 }
                 Stage::SortQuiets => {
                     if let Some(start) = self.deferred.take() {
-                        let ordering = ordering.take().expect("a deferred picker has the ordering");
+                        let ordering = ordering.take().expect("only a NodePicker defers");
                         self.key_deferred_quiets(board, ordering, start);
                     }
                     self.quiets.sort_unstable();
@@ -597,6 +581,50 @@ impl MovePicker {
             move_picker: self,
             board,
         }
+    }
+}
+
+/// The picker of `negamax`, which takes the ordering at each move, for the quiet moves of
+/// [`NodePicker::deferred`] to get their keys when their turn comes
+pub(super) struct NodePicker(MovePicker);
+
+impl NodePicker {
+    pub(super) fn new(
+        board: &Board,
+        tt_move: Option<Move>,
+        ordering: &MoveOrdering,
+        ply: u32,
+        buffers: MoveBuffers,
+    ) -> Self {
+        Self(MovePicker::new(board, tt_move, ordering, ply, buffers))
+    }
+
+    /// The same order as [`NodePicker::new`], but the quiet moves only get generated and
+    /// keyed when their turn comes, since the moves before them often cut. They get the
+    /// keys they would have as the node starts: the ordering takes back what the
+    /// searches of the moves before them wrote
+    pub(super) fn deferred(
+        board: &Board,
+        tt_move: Option<Move>,
+        ordering: &mut MoveOrdering,
+        ply: u32,
+        buffers: MoveBuffers,
+    ) -> Self {
+        Self(MovePicker::new_deferred(
+            board, tt_move, ordering, ply, buffers,
+        ))
+    }
+
+    pub(super) fn next(&mut self, board: &Board, ordering: &mut MoveOrdering) -> Option<Move> {
+        self.0.pick(board, Some(ordering))
+    }
+
+    /// The lists back, for the next node of the same ply
+    pub(super) fn finish(self, ordering: &mut MoveOrdering) -> MoveBuffers {
+        if self.0.deferred.is_some() {
+            ordering.stop_waiting();
+        }
+        self.0.into_buffers()
     }
 }
 
@@ -1156,7 +1184,7 @@ mod tests {
             let candidates = std::iter::once(None).chain(moves_of(&position).into_iter().map(Some));
             for tt_move in candidates {
                 let mut deferred_ordering = MoveOrdering::new();
-                let mut picker = MovePicker::new_deferred(
+                let mut picker = NodePicker::deferred(
                     &position,
                     tt_move,
                     &mut deferred_ordering,
@@ -1164,7 +1192,7 @@ mod tests {
                     MoveBuffers::default(),
                 );
                 let mut moves = Vec::new();
-                while let Some(mv) = picker.next_with(&position, &mut deferred_ordering) {
+                while let Some(mv) = picker.next(&position, &mut deferred_ordering) {
                     moves.push(mv);
                 }
                 assert_eq!(
@@ -1185,8 +1213,8 @@ mod tests {
         let at_start = picked(&ordering, &position, 2, None);
 
         let mut picker =
-            MovePicker::new_deferred(&position, None, &mut ordering, 2, MoveBuffers::default());
-        let mut moves = vec![picker.next_with(&position, &mut ordering).unwrap()];
+            NodePicker::deferred(&position, None, &mut ordering, 2, MoveBuffers::default());
+        let mut moves = vec![picker.next(&position, &mut ordering).unwrap()];
         assert!(!moves[0].is_quiet());
         // what the search of the first move teaches, at the plies below
         let pushed = &fresh[fresh.len() / 2];
@@ -1197,7 +1225,7 @@ mod tests {
         let after = picked(&ordering, &position, 2, None);
         assert_ne!(quiets(&after), quiets(&at_start));
 
-        while let Some(mv) = picker.next_with(&position, &mut ordering) {
+        while let Some(mv) = picker.next(&position, &mut ordering) {
             moves.push(mv);
         }
         picker.finish(&mut ordering);
