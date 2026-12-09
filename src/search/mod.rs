@@ -6,6 +6,7 @@ mod lmr;
 mod node;
 mod null;
 mod ordering;
+mod picker;
 mod root;
 mod tt;
 
@@ -20,7 +21,7 @@ use std::{
 };
 
 use node::{NodeInfo, Outcome};
-use ordering::{MoveBuffers, MovePicker, NodePicker};
+use picker::{MoveBuffers, MovePicker, NodePicker};
 use tt::{Bound, Entry};
 
 use crate::{
