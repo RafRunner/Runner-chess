@@ -74,43 +74,40 @@ impl MoveOrdering {
     }
 
     pub fn new_search(&mut self) {
-        self.killers = [[None; 2]; Score::MAX_PLY as usize];
+        let (history, continuations) = self.tables();
+        history.iter_mut().for_each(|bonus| *bonus /= 2);
+        continuations.iter_mut().for_each(|bonus| *bonus /= 2);
+        self.forget_search();
+    }
 
-        for color in self.history.iter_mut() {
-            for to in color.iter_mut() {
-                for bonus in to.iter_mut() {
-                    *bonus /= 2;
-                }
-            }
-        }
-        for bonus in self
-            .continuations
-            .as_flattened_mut()
-            .as_flattened_mut()
-            .as_flattened_mut()
-        {
-            *bonus /= 2;
-        }
+    pub fn clear(&mut self) {
+        let (history, continuations) = self.tables();
+        history.fill(0);
+        continuations.fill(0);
+        self.corrections.clear();
+        self.forget_search();
+    }
+
+    /// The history and the continuation history, flattened
+    fn tables(&mut self) -> (&mut [i32], &mut [i16]) {
+        let history = self.history.as_flattened_mut().as_flattened_mut();
+        let continuations = self.continuations.as_flattened_mut().as_flattened_mut();
+        (history, continuations.as_flattened_mut())
+    }
+
+    /// What only holds during a search: the killers, the line and the journal
+    fn forget_search(&mut self) {
+        self.killers = [[None; 2]; Score::MAX_PLY as usize];
         self.line = [None; Score::MAX_PLY as usize + 2];
         self.journal.clear();
         self.waiting = 0;
     }
 
-    pub fn clear(&mut self) {
-        self.killers = [[None; 2]; Score::MAX_PLY as usize];
-        *self.history = [[[0; 64]; 64]; 2];
-        for bonus in self
-            .continuations
-            .as_flattened_mut()
-            .as_flattened_mut()
-            .as_flattened_mut()
-        {
-            *bonus = 0;
+    /// Keeps `write` for the nodes waiting to key their quiet moves, if any
+    fn record(&mut self, write: Write) {
+        if self.waiting > 0 {
+            self.journal.push(write);
         }
-        self.corrections.clear();
-        self.line = [None; Score::MAX_PLY as usize + 2];
-        self.journal.clear();
-        self.waiting = 0;
     }
 
     /// A node starts waiting to key its quiet moves: the journal position it will take
@@ -198,18 +195,17 @@ impl MoveOrdering {
     fn update_continuations(&mut self, node: NodeInfo, mv: Move, bonus: i32) {
         let piece = node.board.piece_at(mv.from()).expect("a piece moves");
         for (before, sq) in self.before(node.ply).into_iter().flatten() {
-            let entry = &mut self.continuations[before][sq][piece][mv.to()];
-            if self.waiting > 0 {
-                self.journal.push(Write::Continuation {
-                    before,
-                    sq,
-                    piece,
-                    to: mv.to(),
-                    old: *entry,
-                });
-            }
-            let h = i32::from(*entry);
-            *entry = (h + bonus - h * bonus.abs() / Self::MAX_BONUS) as i16;
+            let old = self.continuations[before][sq][piece][mv.to()];
+            self.record(Write::Continuation {
+                before,
+                sq,
+                piece,
+                to: mv.to(),
+                old,
+            });
+            let h = i32::from(old);
+            self.continuations[before][sq][piece][mv.to()] =
+                (h + bonus - h * bonus.abs() / Self::MAX_BONUS) as i16;
         }
     }
 
@@ -220,7 +216,7 @@ impl MoveOrdering {
     }
 
     pub(super) fn is_killer(&self, mv: Move, ply: u32) -> bool {
-        self.killers[ply as usize][0] == Some(mv) || self.killers[ply as usize][1] == Some(mv)
+        self.killers[ply as usize].contains(&Some(mv))
     }
 
     pub(super) fn history_bonus(&self, mv: Move, color: Color) -> i32 {
@@ -228,17 +224,14 @@ impl MoveOrdering {
     }
 
     fn update_history(&mut self, color: Color, mv: Move, bonus: i32) {
-        let history = &mut self.history[color];
-        let h = history[mv.from()][mv.to()];
-        if self.waiting > 0 {
-            self.journal.push(Write::History {
-                color,
-                from: mv.from(),
-                to: mv.to(),
-                old: h,
-            });
-        }
-        history[mv.from()][mv.to()] += bonus - h * bonus.abs() / Self::MAX_BONUS;
+        let h = self.history[color][mv.from()][mv.to()];
+        self.record(Write::History {
+            color,
+            from: mv.from(),
+            to: mv.to(),
+            old: h,
+        });
+        self.history[color][mv.from()][mv.to()] += bonus - h * bonus.abs() / Self::MAX_BONUS;
     }
 
     /// Killers first, then by history and by `continuations`, of the node
@@ -351,6 +344,8 @@ fn is_underpromotion(mv: Move) -> bool {
 /// aren't checked for legality
 pub(super) struct MovePicker {
     stage: Stage,
+    /// Whether the captures that lose material come after the quiet moves, or never
+    keep_losing: bool,
     /// Only if it's one of the moves here
     tt_move: Option<Move>,
     /// Packed with their keys by [`pack`]
@@ -363,11 +358,17 @@ pub(super) struct MovePicker {
     next_losing: usize,
     /// Where the moves get generated, before getting their keys
     generated: Vec<Move>,
-    /// For [`NodePicker::deferred`], until the quiet moves get their keys: the journal
-    /// position of the [`MoveOrdering`] as the node started. The picker stops before them
-    deferred: Option<usize>,
-    /// What generates the noisy moves, until their turn comes
-    noisy_generator: Option<fn(&Board, &mut Vec<Move>)>,
+    /// What generates the noisy moves when their turn comes
+    generate_noisy: fn(&Board, &mut Vec<Move>),
+    /// For [`NodePicker::deferred`], until the quiet moves get their keys
+    deferred: Option<Deferred>,
+}
+
+/// The quiet moves of a node, waiting for their turn
+#[derive(Clone, Copy)]
+struct Deferred {
+    /// The journal position of the [`MoveOrdering`] as the node started
+    start: usize,
     ply: u32,
 }
 
@@ -383,9 +384,9 @@ pub(super) struct MoveBuffers {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
-    TtMove { keep_losing: bool },
-    SortNoisy { keep_losing: bool },
-    GoodNoisy { keep_losing: bool },
+    TtMove,
+    SortNoisy,
+    GoodNoisy,
     SortQuiets,
     Quiets,
     LosingCaptures,
@@ -403,10 +404,7 @@ impl MovePicker {
         ply: u32,
         buffers: MoveBuffers,
     ) -> Self {
-        let mut picker = Self::empty(Stage::TtMove { keep_losing: true }, buffers);
-        picker.tt_move = tt_move.filter(|&mv| board.is_pseudo_legal(mv));
-        picker.noisy_generator = Some(Board::generate_noisy_into);
-
+        let mut picker = Self::start(board, tt_move, Board::generate_noisy_into, true, buffers);
         board.generate_quiets_into(&mut picker.generated);
         let continuations = ordering.continuations_at(ply);
         pack_into(&picker.generated, &mut picker.quiets, |mv| {
@@ -422,19 +420,24 @@ impl MovePicker {
         ply: u32,
         buffers: MoveBuffers,
     ) -> Self {
-        let mut picker = Self::empty(Stage::TtMove { keep_losing: true }, buffers);
-        picker.tt_move = tt_move.filter(|&mv| board.is_pseudo_legal(mv));
-        picker.noisy_generator = Some(Board::generate_noisy_into);
-        picker.ply = ply;
-        picker.deferred = Some(ordering.start_waiting());
+        let mut picker = Self::start(board, tt_move, Board::generate_noisy_into, true, buffers);
+        picker.deferred = Some(Deferred {
+            start: ordering.start_waiting(),
+            ply,
+        });
         picker
     }
 
-    /// The quiet moves with the keys of the ordering at journal position `start`
-    fn key_deferred_quiets(&mut self, board: &Board, ordering: &mut MoveOrdering, start: usize) {
+    /// The quiet moves with the keys of the ordering as the node started
+    fn key_deferred_quiets(
+        &mut self,
+        board: &Board,
+        ordering: &mut MoveOrdering,
+        deferred: Deferred,
+    ) {
+        let Deferred { start, ply } = deferred;
         self.generated.clear();
         board.generate_quiets_into(&mut self.generated);
-        let ply = self.ply;
         ordering.swap_journal(start, true);
         let continuations = ordering.continuations_at(ply);
         pack_into(&self.generated, &mut self.quiets, |mv| {
@@ -448,14 +451,25 @@ impl MovePicker {
     /// others won't improve on standing pat. The table's move goes first if it's one of
     /// the captures, whatever it loses: a search already found it the best there
     pub(super) fn new_captures(board: &Board, tt_move: Option<Move>, buffers: MoveBuffers) -> Self {
-        let mut picker = Self::empty(Stage::TtMove { keep_losing: false }, buffers);
         // only a capture: the table's move may be quiet, from negamax
-        picker.tt_move = tt_move.filter(|&mv| mv.is_capture() && board.is_pseudo_legal(mv));
-        picker.noisy_generator = Some(Board::generate_captures_into);
-        picker
+        let tt_move = tt_move.filter(|mv| mv.is_capture());
+        Self::start(
+            board,
+            tt_move,
+            Board::generate_captures_into,
+            false,
+            buffers,
+        )
     }
 
-    fn empty(stage: Stage, buffers: MoveBuffers) -> Self {
+    /// No move generated yet, the one from the table only if the generators would give it
+    fn start(
+        board: &Board,
+        tt_move: Option<Move>,
+        generate_noisy: fn(&Board, &mut Vec<Move>),
+        keep_losing: bool,
+        buffers: MoveBuffers,
+    ) -> Self {
         let MoveBuffers {
             mut noisy,
             mut quiets,
@@ -468,8 +482,9 @@ impl MovePicker {
         generated.clear();
 
         Self {
-            stage,
-            tt_move: None,
+            stage: Stage::TtMove,
+            keep_losing,
+            tt_move: tt_move.filter(|&mv| board.is_pseudo_legal(mv)),
             noisy,
             next_noisy: 0,
             quiets,
@@ -477,9 +492,8 @@ impl MovePicker {
             losing_captures,
             next_losing: 0,
             generated,
+            generate_noisy,
             deferred: None,
-            noisy_generator: None,
-            ply: 0,
         }
     }
 
@@ -501,24 +515,22 @@ impl MovePicker {
         let tt_move = self.tt_move;
         loop {
             match self.stage {
-                Stage::TtMove { keep_losing } => {
-                    self.stage = Stage::SortNoisy { keep_losing };
+                Stage::TtMove => {
+                    self.stage = Stage::SortNoisy;
                     if tt_move.is_some() {
                         return tt_move;
                     }
                 }
-                Stage::SortNoisy { keep_losing } => {
-                    if let Some(generate) = self.noisy_generator.take() {
-                        self.generated.clear();
-                        generate(board, &mut self.generated);
-                        pack_into(&self.generated, &mut self.noisy, |mv| {
-                            MoveOrdering::noisy_key(board, mv)
-                        });
-                    }
+                Stage::SortNoisy => {
+                    self.generated.clear();
+                    (self.generate_noisy)(board, &mut self.generated);
+                    pack_into(&self.generated, &mut self.noisy, |mv| {
+                        MoveOrdering::noisy_key(board, mv)
+                    });
                     self.noisy.sort_unstable();
-                    self.stage = Stage::GoodNoisy { keep_losing };
+                    self.stage = Stage::GoodNoisy;
                 }
-                Stage::GoodNoisy { keep_losing } => {
+                Stage::GoodNoisy => {
                     // the underpromotions, sorted last, wait for their own stage
                     while let Some(&packed) = self.noisy.get(self.next_noisy)
                         && !is_underpromotion(unpack(packed))
@@ -529,7 +541,7 @@ impl MovePicker {
                             continue;
                         }
                         if !mv.is_promotion() && !board.see(mv, 0) {
-                            if keep_losing {
+                            if self.keep_losing {
                                 self.losing_captures.push(mv);
                             }
                             continue;
@@ -539,9 +551,9 @@ impl MovePicker {
                     self.stage = Stage::SortQuiets;
                 }
                 Stage::SortQuiets => {
-                    if let Some(start) = self.deferred.take() {
+                    if let Some(deferred) = self.deferred.take() {
                         let ordering = ordering.take().expect("only a NodePicker defers");
-                        self.key_deferred_quiets(board, ordering, start);
+                        self.key_deferred_quiets(board, ordering, deferred);
                     }
                     self.quiets.sort_unstable();
                     self.stage = Stage::Quiets;
