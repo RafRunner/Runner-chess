@@ -1,7 +1,10 @@
 use std::iter;
 
 use crate::{
-    attacks::{KNIGHT_ATTACKS, PAWN_ATTACKS, attacks, between, bishop_attacks, line, rook_attacks},
+    attacks::{
+        KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKS, attacks, between, bishop_attacks, line,
+        rook_attacks,
+    },
     bitboard::BitBoard,
     board::Board,
     castling::CastlingRights,
@@ -66,10 +69,13 @@ impl Board {
         self.generate_pawn_pushes(Pushes::Promotions, moves);
     }
 
+    /// The king's captures of its own pieces come with these: they win nothing, so they
+    /// stay out of quiescence and of the order by victim
     pub fn generate_quiets_into(&self, moves: &mut Vec<Move>) {
         self.generate_piece_moves(!self.all_pieces_bb(), moves);
         self.generate_castling(moves);
         self.generate_pawn_pushes(Pushes::Quiet, moves);
+        self.generate_self_captures(moves);
     }
 
     pub fn generate_moves(&self) -> Vec<Move> {
@@ -78,8 +84,26 @@ impl Board {
         self.generate_pawn_captures(&mut moves);
         self.generate_castling(&mut moves);
         self.generate_pawn_pushes(Pushes::All, &mut moves);
+        self.generate_self_captures(&mut moves);
 
         moves
+    }
+
+    /// Whether the king may take a piece of its own: only in the variant, to get out of
+    /// check
+    fn king_may_take_own(&self) -> bool {
+        self.king_self_capture() && self.is_in_check(self.side_to_move())
+    }
+
+    fn generate_self_captures(&self, moves: &mut Vec<Move>) {
+        if !self.king_may_take_own() {
+            return;
+        }
+        let us = self.side_to_move();
+        let king = self.king(us);
+        for to in KING_ATTACKS[king] & self.by_color(us) {
+            moves.push(Move::new(king, to, MoveKind::Capture));
+        }
     }
 
     /// The moves of every piece but the pawns, to the squares of `allowed`
@@ -269,7 +293,8 @@ impl Board {
             return true;
         }
 
-        let ours = self.by_color(us) & !from.bb();
+        // the king that took its own piece, in the variant, leaves no slider on `to`
+        let ours = self.by_color(us) & !from.bb() & !to.bb();
         let diagonal = (self.both(PieceKind::Bishop) | self.both(PieceKind::Queen)) & ours;
         let straight = (self.both(PieceKind::Rook) | self.both(PieceKind::Queen)) & ours;
         !((bishop_attacks(king, occupied) & diagonal) | (rook_attacks(king, occupied) & straight))
@@ -372,7 +397,9 @@ impl Board {
             return false;
         };
         let target = self.piece_at(to);
-        if target.is_some_and(|p| p.color() == us) {
+        if target.is_some_and(|p| p.color() == us)
+            && !(piece.kind() == PieceKind::King && self.king_may_take_own())
+        {
             return false;
         }
         let is_pawn = piece.kind() == PieceKind::Pawn;
@@ -522,8 +549,8 @@ mod tests {
 
     use super::*;
     use crate::test_utils::{
-        CASTLING_BLACK, CASTLING_WHITE, KIWIPETE, PERFT_POSITIONS, POSITION_3, board, both_colors,
-        find_move, legal_uci, moves_of, sorted,
+        BACK_RANK, BACK_RANK_GUARDED, CASTLING_BLACK, CASTLING_WHITE, KIWIPETE, PERFT_POSITIONS,
+        POSITION_3, board, both_colors, find_move, legal_uci, moves_of, sorted, variant_board,
     };
     use Square as S;
 
@@ -976,6 +1003,155 @@ mod tests {
                     "{context}"
                 );
             }
+        }
+    }
+
+    fn legal_in_variant(fen: &str) -> Vec<String> {
+        let board = variant_board(fen);
+        sorted(
+            board
+                .legal_successors()
+                .map(|(mv, _)| mv.to_uci())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn the_king_in_check_may_take_its_own_pieces() {
+        for [fen, mirrored] in [BACK_RANK, BACK_RANK_GUARDED].map(both_colors) {
+            // mate in standard chess
+            assert!(board(&fen).legal_successors().next().is_none(), "{fen}");
+            let legal = legal_in_variant(&fen);
+            let mirrored_legal = legal_in_variant(&mirrored);
+            assert_eq!(legal.len(), mirrored_legal.len(), "{fen}");
+            for mv in &legal {
+                let mv = find_move(&variant_board(&fen), mv);
+                assert_eq!(mv.kind(), MoveKind::Capture, "{fen}");
+            }
+        }
+        assert_eq!(legal_in_variant(BACK_RANK), ["g1f2", "g1g2", "g1h2"]);
+        // g2 is guarded once the pawn is gone; gxh3 doesn't stop the rook
+        assert_eq!(legal_in_variant(BACK_RANK_GUARDED), ["g1f2", "g1h2"]);
+    }
+
+    #[test]
+    fn only_in_check_and_only_the_king() {
+        // not in check: the king stays where it is
+        assert!(
+            legal_in_variant("6k1/8/8/8/8/8/5PPP/6K1 w - - 0 1")
+                .iter()
+                .all(|mv| !["g1f2", "g1g2", "g1h2"].contains(&mv.as_str()))
+        );
+        // in check, the rook on a2 still may not take its own pawn
+        let board = variant_board("6k1/8/8/8/8/8/R4PPP/r5K1 w - - 0 1");
+        assert!(board.is_in_check(Color::White));
+        for mv in board.generate_moves() {
+            if board
+                .piece_at(mv.to())
+                .is_some_and(|p| p.color() == Color::White)
+            {
+                assert_eq!(mv.from(), S::G1, "{mv}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_variant_only_adds_the_kings_captures_in_check() {
+        for fen in PERFT_POSITIONS.into_iter().flat_map(both_colors) {
+            let standard = board(&fen);
+            let variant = variant_board(&fen);
+            let us = standard.side_to_move();
+            let extra: Vec<Move> = variant
+                .generate_moves()
+                .into_iter()
+                .filter(|mv| !standard.generate_moves().contains(mv))
+                .collect();
+            assert!(
+                standard
+                    .generate_moves()
+                    .iter()
+                    .all(|mv| variant.generate_moves().contains(mv)),
+                "{fen}"
+            );
+            assert_eq!(extra.is_empty(), !standard.is_in_check(us), "{fen}");
+            for mv in extra {
+                assert_eq!(mv.from(), standard.king(us), "{fen}");
+                assert_eq!(standard.piece_at(mv.to()).unwrap().color(), us, "{fen}");
+            }
+        }
+    }
+
+    /// Positions of the variant where the king is in check next to its own pieces, and
+    /// the ones a move after
+    fn variant_positions() -> Vec<Board> {
+        let fens = [
+            BACK_RANK,
+            BACK_RANK_GUARDED,
+            // the queen checks from e7, the king is boxed in by its own pieces
+            "r1bqkbnr/ppppQppp/2n5/8/8/8/PPPP1PPP/RNB1KBNR b KQkq - 0 1",
+            KIWIPETE,
+            // the queen the king takes on e1 would otherwise check through f1
+            "5r2/8/8/8/8/k7/8/4QK2 w - - 0 1",
+            "3r4/3k4/p7/b1p1BB2/bp6/1q6/3K1nPP/4R2R b - - 3 20",
+        ];
+        let mut positions: Vec<Board> = fens
+            .into_iter()
+            .flat_map(both_colors)
+            .map(|fen| variant_board(&fen))
+            .collect();
+        let next: Vec<Board> = positions
+            .iter()
+            .flat_map(|position| position.legal_successors().map(|(_, next)| next))
+            .collect();
+        positions.extend(next);
+        positions
+    }
+
+    #[test]
+    fn pseudo_legal_is_what_gets_generated_in_the_variant() {
+        let all: Vec<Move> = (1..=u16::MAX)
+            .filter(|raw| ![0b0011, 0b0110, 0b0111].contains(&(raw >> 12)))
+            .map(Move::from_raw)
+            .collect();
+        let positions = variant_positions();
+        assert!(positions.iter().any(|p| p.is_in_check(p.side_to_move())));
+        for position in positions {
+            let generated: HashSet<Move> = position.generate_moves().into_iter().collect();
+            for &mv in &all {
+                assert_eq!(
+                    position.is_pseudo_legal(mv),
+                    generated.contains(&mv),
+                    "{} {mv:?}",
+                    position.to_fen()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn noisy_and_quiets_split_the_moves_of_the_variant() {
+        for position in variant_positions() {
+            let mut split = position.generate_noisy();
+            split.extend(position.generate_quiets());
+            assert_eq!(
+                sorted(split.iter().map(|mv| mv.to_uci()).collect()),
+                sorted(
+                    position
+                        .generate_moves()
+                        .iter()
+                        .map(|mv| mv.to_uci())
+                        .collect()
+                ),
+                "{}",
+                position.to_fen()
+            );
+        }
+    }
+
+    #[test]
+    fn checks_and_legality_without_making_the_move_in_the_variant() {
+        for position in variant_positions() {
+            assert_checks_and_legality_match(&position, 2);
         }
     }
 }

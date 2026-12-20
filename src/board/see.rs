@@ -29,7 +29,14 @@ impl Board {
                 occupied ^= mv.get_ep_square(self.side_to_move()).bb();
                 VALUES[PieceKind::Pawn]
             }
-            _ => self.piece_at(to).map_or(0, |piece| VALUES[piece.kind()]),
+            // the king that takes its own piece, in the variant, gives it up
+            _ => self.piece_at(to).map_or(0, |piece| {
+                if piece.color() == self.side_to_move() {
+                    -VALUES[piece.kind()]
+                } else {
+                    VALUES[piece.kind()]
+                }
+            }),
         };
 
         // what the side to move is still short of, if the opponent takes back now
@@ -110,7 +117,7 @@ impl Board {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_utils::{board, find_move, mirror_fen, mirror_uci};
+    use crate::test_utils::{BACK_RANK, board, find_move, mirror_fen, mirror_uci, variant_board};
 
     /// The material `uci` wins from `fen` by exchange, found as the highest threshold
     /// that `see` still accepts, the same for the mirrored position
@@ -126,6 +133,16 @@ mod tests {
         let result = value(fen, uci);
         assert_eq!(result, value(&mirror_fen(fen), &mirror_uci(uci)), "{fen}");
         result
+    }
+
+    #[test]
+    fn the_king_taking_its_own_pawn_gives_it_up() {
+        let board = variant_board(BACK_RANK);
+        for (uci, lost) in [("g1f2", 100), ("g1h2", 100)] {
+            let mv = find_move(&board, uci);
+            assert!(board.see(mv, -lost), "{uci}");
+            assert!(!board.see(mv, -lost + 1), "{uci}");
+        }
     }
 
     #[test]

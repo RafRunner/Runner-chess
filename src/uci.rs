@@ -129,6 +129,9 @@ pub struct Uci<W> {
     book: Option<Book>,
     /// The `OwnBook` option: whether the book plays the moves it has
     own_book: bool,
+    /// The `KingSelfCapture` option: the variant where the king in check may take a
+    /// piece of its own
+    king_self_capture: bool,
     book_rng: Rng,
     out: W,
     debug: bool,
@@ -159,6 +162,7 @@ impl<W: Write + Clone + Send + 'static> Uci<W> {
             variety: 0,
             book: Some(Book::builtin()),
             own_book: false,
+            king_self_capture: false,
             book_rng: Rng::with_time_seed(),
             out,
             debug: false,
@@ -211,6 +215,10 @@ impl<W: Write + Clone + Send + 'static> Uci<W> {
                     self.out,
                     "option name EvalNoise type spin default 0 min 0 max {MAX_EVAL_NOISE}"
                 )?;
+                writeln!(
+                    self.out,
+                    "option name KingSelfCapture type check default false"
+                )?;
                 writeln!(self.out, "info string {NETWORK_NAME}")?;
                 writeln!(self.out, "uciok")?;
             }
@@ -232,7 +240,7 @@ impl<W: Write + Clone + Send + 'static> Uci<W> {
             },
             "ucinewgame" => {
                 self.wait_search()?;
-                self.board = Board::startpos();
+                self.board = Board::startpos().with_king_self_capture(self.king_self_capture);
                 self.history.clear();
 
                 let (tt, ordering) = self.search_memory_mut();
@@ -268,7 +276,18 @@ impl<W: Write + Clone + Send + 'static> Uci<W> {
                 let args: Vec<&str> = tokens.collect();
                 self.set_option(&args)?;
             }
-            "d" => writeln!(self.out, "\n{}\nFen: {}\n", self.board, self.board.to_fen())?,
+            "d" => {
+                let us = self.board.side_to_move();
+                let checkers = self.board.attackers_by(self.board.king(us), us.oposite());
+                let checkers: Vec<String> = checkers.map(|sq| sq.to_string()).collect();
+                writeln!(
+                    self.out,
+                    "\n{}\nFen: {}\nCheckers: {}\n",
+                    self.board,
+                    self.board.to_fen(),
+                    checkers.join(" ")
+                )?;
+            }
             "bench" => {
                 let args: Vec<&str> = tokens.collect();
                 // a search at the same time would take half the CPU and mix its output
@@ -297,7 +316,7 @@ impl<W: Write + Clone + Send + 'static> Uci<W> {
             None => (args, &[][..]),
         };
 
-        let mut board = match setup {
+        let board = match setup {
             ["startpos"] => Board::startpos(),
             ["fen", fen @ ..] if !fen.is_empty() => {
                 Board::from_fen(&fen.join(" ")).map_err(UciError::FenError)?
@@ -310,6 +329,7 @@ impl<W: Write + Clone + Send + 'static> Uci<W> {
             }
         };
 
+        let mut board = board.with_king_self_capture(self.king_self_capture);
         // nothing to clear after a capture or a pawn move: the search doesn't look
         // further back than the halfmove clock
         let mut history = Vec::with_capacity(moves.len());
@@ -352,6 +372,23 @@ impl<W: Write + Clone + Send + 'static> Uci<W> {
                         ));
                     }
                 };
+            }
+            "kingselfcapture" => {
+                self.king_self_capture =
+                    match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                        Some("true") => true,
+                        Some("false") => false,
+                        _ => {
+                            return Err(UciError::UnexpectedArgs(
+                                "KingSelfCapture is true or false".to_string(),
+                            ));
+                        }
+                    };
+                self.wait_search()?;
+                self.board = self
+                    .board
+                    .clone()
+                    .with_king_self_capture(self.king_self_capture);
             }
             "bookfile" => {
                 // a book that doesn't open leaves none, rather than the one before
@@ -1401,6 +1438,36 @@ mod tests {
     fn perft_lines(uci: &mut Uci<SharedBuffer>, depth: u32) -> Vec<String> {
         let (_, out) = run(uci, &format!("go perft {depth}")).unwrap();
         out.lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn king_self_capture_is_an_option() {
+        let mut uci = uci();
+        let (_, out) = run(&mut uci, "uci").unwrap();
+        assert!(out.contains("option name KingSelfCapture type check default false\n"));
+
+        let escape = "position fen 6k1/8/8/8/8/8/5PPP/r5K1 w - - 0 1 moves g1g2";
+        assert!(matches!(
+            run(&mut uci, escape),
+            Err(UciError::IllegalMove(_))
+        ));
+
+        run(&mut uci, "setoption name KingSelfCapture value true").unwrap();
+        run(&mut uci, escape).unwrap();
+        assert_eq!(uci.board().to_fen(), "6k1/8/8/8/8/8/5PKP/r7 b - - 0 1");
+        // the rule stays for the next game and its moves
+        run(&mut uci, "ucinewgame").unwrap();
+        assert!(uci.board().king_self_capture());
+        let (_, out) = run(&mut uci, "position fen 6k1/8/8/8/8/8/5PPP/r5K1 w - - 0 1").unwrap();
+        assert!(out.is_empty());
+        let (_, out) = run(&mut uci, "go depth 3").unwrap();
+        assert!(out.contains("bestmove g1"), "{out}");
+        let (_, out) = run(&mut uci, "d").unwrap();
+        assert!(out.contains("Checkers: a1\n"), "{out}");
+
+        run(&mut uci, "setoption name KingSelfCapture value false").unwrap();
+        assert!(!uci.board().king_self_capture());
+        assert!(run(&mut uci, "setoption name KingSelfCapture value maybe").is_err());
     }
 
     #[test]

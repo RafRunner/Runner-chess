@@ -25,6 +25,8 @@ pub struct Board {
     halfmove_clock: u16,
     fullmove_counter: u16,
     hash: ZobristHash,
+    /// The variant where the king in check may also escape by taking a piece of its own
+    king_self_capture: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +76,22 @@ impl Board {
             halfmove_clock: 0,
             fullmove_counter: 1,
             hash: ZobristHash::empty(),
+            king_self_capture: false,
         }
     }
 
     pub fn startpos() -> Self {
         Self::from_fen(Self::STARTPOS).unwrap()
+    }
+
+    #[must_use]
+    pub fn with_king_self_capture(mut self, on: bool) -> Self {
+        self.king_self_capture = on;
+        self
+    }
+
+    pub fn king_self_capture(&self) -> bool {
+        self.king_self_capture
     }
 
     pub fn piece_at(&self, sq: Square) -> Option<Piece> {

@@ -384,7 +384,10 @@ mod tests {
     use super::*;
     use crate::{
         bitboard::BitBoard,
-        test_utils::{KIWIPETE, PERFT_POSITIONS, board, both_colors, mirror_fen},
+        test_utils::{
+            BACK_RANK, BACK_RANK_GUARDED, KIWIPETE, PERFT_POSITIONS, board, both_colors,
+            mirror_fen, variant_board,
+        },
     };
 
     /// The 768 inputs
@@ -556,6 +559,18 @@ mod tests {
             assert_updates_match(&board, Accumulators::new(&board), 2, &mut kinds);
         }
         assert_eq!(kinds.len(), 7, "not every kind of move got played");
+    }
+
+    #[test]
+    fn the_king_taking_its_own_piece_updates_like_a_refresh() {
+        let mut kinds = HashSet::new();
+        for fen in [BACK_RANK, BACK_RANK_GUARDED, KIWIPETE]
+            .into_iter()
+            .flat_map(both_colors)
+        {
+            let board = variant_board(&fen);
+            assert_updates_match(&board, Accumulators::new(&board), 2, &mut kinds);
+        }
     }
 
     #[test]

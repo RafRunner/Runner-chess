@@ -660,8 +660,8 @@ impl<'search> Searcher<'search> {
 mod tests {
     use super::*;
     use crate::test_utils::{
-        KIWIPETE, MATE_IN_ONE, MATED, PERFT_POSITIONS, STALEMATED, board, both_colors, mirror_fen,
-        mirror_uci, static_eval,
+        BACK_RANK, KIWIPETE, MATE_IN_ONE, MATED, PERFT_POSITIONS, STALEMATED, board, both_colors,
+        mirror_fen, mirror_uci, static_eval, variant_board,
     };
 
     // search
@@ -784,6 +784,28 @@ mod tests {
         // at depth 1 the mated side is already in quiescence, in check without evasions
         for depth in 1..=3 {
             assert_best(MATE_IN_ONE, depth, "a1a8");
+        }
+    }
+
+    #[test]
+    fn the_king_escapes_by_taking_its_own_pieces_in_the_variant() {
+        for fen in both_colors(BACK_RANK) {
+            for depth in 1..=4 {
+                let board = variant_board(&fen);
+                let searched = search(&board, &[], Budget::depth(Some(depth)));
+                let best = searched.best.expect("the king has moves");
+                assert!(["g1f2", "g1g2", "g1h2", "g8f7", "g8g7", "g8h7"].contains(&best.as_str()));
+                assert!(
+                    searched.score.unwrap() > -Score::MAX_EVAL,
+                    "{fen} at {depth}"
+                );
+            }
+        }
+        // Ra8 no longer mates: Kxf7
+        for fen in both_colors(MATE_IN_ONE) {
+            let board = variant_board(&fen);
+            let searched = search(&board, &[], Budget::depth(Some(3)));
+            assert!(searched.score.unwrap() < Score::MAX_EVAL, "{fen}");
         }
     }
 

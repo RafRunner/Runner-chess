@@ -29,6 +29,16 @@ pub const MATE_IN_ONE: &str = "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1";
 pub const MATED: &str = "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1";
 /// Black to move, stalemated
 pub const STALEMATED: &str = "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1";
+/// White mated on the back rank, unless the king may take its own pawns
+pub const BACK_RANK: &str = "6k1/8/8/8/8/8/5PPP/r5K1 w - - 0 1";
+/// The same, with the bishop on h3 guarding g2
+pub const BACK_RANK_GUARDED: &str = "6k1/8/8/8/8/7b/5PPP/r5K1 w - - 0 1";
+
+/// A board of the variant where the king in check may take its own pieces
+pub fn variant_board(fen: &str) -> Board {
+    board(fen).with_king_self_capture(true)
+}
+
 /// Black is lost, with the king shuffling around h8 against a queen
 pub const LOST_KING: &str = "6k1/8/8/8/8/8/8/KQ6 b - - 0 1";
 
