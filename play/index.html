@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rei mau</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.base.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.brown.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.cburnett.css">
+<style>
+  :root { --bg: #f4f1ea; --fg: #222; --muted: #6b6559; --panel: #fffdf8; --line: #d9d2c3; --accent: #8a5a2b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1a17; --fg: #ece6da; --muted: #a39b8c; --panel: #26231f; --line: #3a362f; --accent: #d39a5c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
+  /* flex-start: stretched to the panel's height, the board stops being square and the
+     pieces, placed by its width, drift off the squares */
+  main { display: flex; flex-wrap: wrap; gap: 24px; justify-content: center; align-items: flex-start; padding: 24px 16px; }
+  #board { flex: none; }
+  aside { width: min(320px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 14px; }
+  h1 { font-size: 20px; margin: 0; }
+  .rule { color: var(--muted); margin: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0; }
+  select, input, button { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  input { width: 90px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .buttons { display: flex; gap: 8px; margin-top: 8px; }
+  #status { font-weight: 600; }
+  #info { color: var(--muted); font-size: 13px; word-break: break-word; }
+  #moves { font-family: ui-monospace, monospace; font-size: 13px; max-height: 220px; overflow-y: auto; }
+  #promotion { display: none; gap: 6px; }
+  #promotion.open { display: flex; }
+</style>
+</head>
+<body>
+<main>
+  <div id="board"></div>
+  <aside>
+    <h1>Rei mau</h1>
+    <p class="rule">Xadrez normal, mas o rei em xeque pode escapar capturando uma peça da própria cor.</p>
+    <div class="panel">
+      <label>Você joga de
+        <select id="side"><option value="white">brancas</option><option value="black">pretas</option></select>
+      </label>
+      <label>Tempo da engine (ms) <input id="movetime" type="number" value="1000" min="50" max="60000" step="50"></label>
+      <div class="buttons">
+        <button class="primary" id="new">Novo jogo</button>
+        <button id="undo">Voltar lance</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div id="status">…</div>
+      <div id="promotion"></div>
+      <div id="info"></div>
+    </div>
+    <div class="panel" id="moves"></div>
+  </aside>
+</main>
+<script type="module">
+import { Chessground } from 'https://cdn.jsdelivr.net/npm/chessground@9.2.1/dist/chessground.min.js';
+
+const $ = (id) => document.getElementById(id);
+const COLOR = { w: 'white', b: 'black' };
+
+let moves = [];
+let state = null;
+let human = 'white';
+let busy = false;
+// bumped by a new game or an undo, so that an engine reply for an older game is dropped
+let generation = 0;
+
+// a whole number of pixels per square, so that the pieces sit exactly on them
+function sizeBoard() {
+  const size = Math.floor(Math.min(560, window.innerWidth - 32) / 8) * 8;
+  $('board').style.width = $('board').style.height = `${size}px`;
+}
+sizeBoard();
+
+const cg = Chessground($('board'), {
+  // the engine's FEN draws every position, so chessground's own castling would only
+  // mistake the king taking its own rook for one
+  autoCastle: false,
+  movable: { free: false, showDests: true, events: { after: onUserMove } },
+  premovable: { enabled: false },
+  highlight: { lastMove: true, check: true },
+});
+
+async function api(path, body) {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const json = await response.json();
+  if (!response.ok) throw new Error(json.error || response.statusText);
+  return json;
+}
+
+const turnOf = (fen) => COLOR[fen.split(' ')[1]];
+
+function gameOver(s) {
+  const turn = turnOf(s.fen);
+  if (s.legal.length === 0) {
+    return s.checkers.length
+      ? `Xeque-mate: ${turn === 'white' ? 'pretas' : 'brancas'} vencem`
+      : 'Afogamento: empate';
+  }
+  if (Number(s.fen.split(' ')[4]) >= 100) return 'Regra dos 50 lances: empate';
+  if (repetitions(s.fen) >= 3) return 'Repetição tripla: empate';
+  const rest = s.fen.split(' ')[0].replace(/[^a-zA-Z]/g, '').replace(/[kK]/g, '');
+  if (/^[nNbB]?$/.test(rest)) return 'Material insuficiente: empate';
+  return null;
+}
+
+// how often the position of `fen` happened in this game, counting it
+const seen = [];
+function repetitions(fen) {
+  const key = fen.split(' ').slice(0, 4).join(' ');
+  return seen.filter((k) => k === key).length;
+}
+
+async function refresh() {
+  state = await api('/api/state', { moves });
+  seen.length = moves.length;
+  seen[moves.length] = state.fen.split(' ').slice(0, 4).join(' ');
+
+  const turn = turnOf(state.fen);
+  const dests = new Map();
+  for (const mv of state.legal) {
+    const from = mv.slice(0, 2), to = mv.slice(2, 4);
+    if (!dests.has(from)) dests.set(from, []);
+    if (!dests.get(from).includes(to)) dests.get(from).push(to);
+  }
+  const over = gameOver(state);
+  const last = moves[moves.length - 1];
+  cg.set({
+    fen: state.fen.split(' ')[0],
+    orientation: human,
+    turnColor: turn,
+    check: state.checkers.length ? turn : false,
+    lastMove: last ? [last.slice(0, 2), last.slice(2, 4)] : undefined,
+    movable: { color: !over && turn === human ? human : undefined, dests },
+  });
+
+  const escapes = state.legal.filter((mv) => isSelfCapture(mv));
+  $('status').textContent = over
+    ?? (turn === human
+      ? (state.checkers.length ? 'Você está em xeque' : 'Sua vez')
+      : 'A engine está pensando…');
+  if (!over && turn === human && escapes.length) {
+    $('info').textContent = `Autocapturas possíveis: ${escapes.join(', ')}`;
+  }
+  renderMoves();
+  return { over, turn };
+}
+
+function isSelfCapture(mv) {
+  const board = cg.state.pieces;
+  const from = board.get(mv.slice(0, 2)), to = board.get(mv.slice(2, 4));
+  return from && to && from.role === 'king' && from.color === to.color;
+}
+
+function renderMoves() {
+  const parts = [];
+  for (let i = 0; i < moves.length; i += 2) {
+    parts.push(`${i / 2 + 1}. ${moves[i]}${moves[i + 1] ? ' ' + moves[i + 1] : ''}`);
+  }
+  $('moves').textContent = parts.join('\n') || 'Nenhum lance ainda';
+  $('moves').style.whiteSpace = 'pre';
+  $('moves').scrollTop = $('moves').scrollHeight;
+}
+
+async function onUserMove(orig, dest) {
+  const mine = generation;
+  const candidates = state.legal.filter((mv) => mv.startsWith(orig + dest));
+  const mv = candidates.length > 1 ? await choosePromotion(candidates) : candidates[0];
+  // a new game or an undo came while choosing
+  if (mine !== generation) return;
+  if (!mv) return refresh();
+  moves.push(mv);
+  await play(mine);
+}
+
+let cancelPromotion = () => {};
+
+function choosePromotion(candidates) {
+  return new Promise((resolve) => {
+    const box = $('promotion');
+    const names = { q: 'Dama', r: 'Torre', b: 'Bispo', n: 'Cavalo' };
+    box.replaceChildren(...candidates.map((mv) => {
+      const button = document.createElement('button');
+      button.textContent = names[mv[4]];
+      button.onclick = () => { box.classList.remove('open'); resolve(mv); };
+      return button;
+    }));
+    cancelPromotion = () => { box.classList.remove('open'); resolve(null); };
+    box.classList.add('open');
+  });
+}
+
+async function play(mine) {
+  $('info').textContent = '';
+  try {
+    let { over, turn } = await refresh();
+    while (!over && turn !== human && mine === generation) {
+      busy = true;
+      const movetime = Number($('movetime').value) || 1000;
+      const reply = await api('/api/move', { moves, movetime });
+      if (mine !== generation) return;
+      moves.push(reply.bestmove);
+      ({ over, turn } = await refresh());
+      $('info').textContent = describe(reply.info) + ($('info').textContent ? ' · ' + $('info').textContent : '');
+    }
+  } catch (error) {
+    $('status').textContent = `Erro: ${error.message}`;
+  } finally {
+    busy = false;
+  }
+}
+
+function describe(info) {
+  const depth = info.match(/ depth (\d+)/)?.[1];
+  const cp = info.match(/ score cp (-?\d+)/)?.[1];
+  const mate = info.match(/ score mate (-?\d+)/)?.[1];
+  const score = mate !== undefined ? `mate em ${mate}` : cp !== undefined ? `${(cp / 100).toFixed(2)}` : '?';
+  return `Engine: profundidade ${depth ?? '?'}, avaliação ${score} (do lado dela)`;
+}
+
+$('new').onclick = async () => {
+  const mine = ++generation;
+  cancelPromotion();
+  human = $('side').value;
+  moves = [];
+  await api('/api/new', {});
+  // clicked again while the engine was still finishing a search
+  if (mine !== generation) return;
+  await play(mine);
+};
+
+$('undo').onclick = async () => {
+  if (busy || !moves.length) return;
+  const mine = ++generation;
+  cancelPromotion();
+  // back to the human's last turn
+  const humanToMove = () => (moves.length % 2 === 0) === (human === 'white');
+  moves.pop();
+  while (moves.length && !humanToMove()) moves.pop();
+  await play(mine);
+};
+
+window.addEventListener('resize', () => { sizeBoard(); cg.redrawAll(); });
+
+$('new').click();
+</script>
+</body>
+</html>
